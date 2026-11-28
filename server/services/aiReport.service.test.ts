@@ -15,7 +15,9 @@ import { REPORT_STALE_AFTER_MS } from '../../shared/constants/ai';
 import {
     AI_REPORT_SECTIONS, aiReportSectionKeys, type AiAnalysisInput,
 } from '../../shared/schemas/firestore/aiAnalysis.schema';
-import { aiReportDocSchema } from '../../shared/schemas/firestore/aiReport.schema';
+import {
+    AI_REPORT_EVENT_TEXT_MAX, aiReportDocSchema,
+} from '../../shared/schemas/firestore/aiReport.schema';
 import {
     ConflictError, InsufficientPointsError, NotFoundError, ValidationError,
 } from '../../shared/types/errors';
@@ -176,6 +178,30 @@ describe('AiReportService', () => {
                 },
             ]);
             expect(snapshots()).toEqual([`users/u1/reportSnapshots/${done.sources[0]?.snapshotId}`]);
+        });
+
+        it('traces the call to the model with its tokens, latency and cost, then the completion', async () => {
+            await service.create('u1', ['BLOOD'], 'key-aaaaaaaa');
+            await settle();
+
+            // Quality warnings, when the answer has any, come between the call and the completion
+            const events = (await stored('key-aaaaaaaa')).events.filter((event) => event.action !== 'QUALITY_WARNED');
+
+            expect(events.map((event) => event.action)).toEqual([
+                'CREATED',
+                'LLM_SUCCEEDED',
+                'COMPLETED',
+            ]);
+            expect(events[1]?.data).toEqual({
+                model: 'gpt-5-mini',
+                inputTokens: usage.inputTokens,
+                outputTokens: usage.outputTokens,
+                latencyMs: expect.any(Number),
+                estimatedCost: expect.any(Number),
+            });
+            expect(events[2]?.data).toEqual({
+                model: 'gpt-5-mini', promptVersion: REPORT_PROMPT_VERSION,
+            });
         });
 
         it('lays the report out first as a title and a summary, as the report gave them, then the sections of the mentor, all of them the AI\'s inference', async () => {
@@ -448,6 +474,73 @@ describe('AiReportService', () => {
             expect(done.blocks.some((block) => block.key.startsWith('ai:'))).toBe(false);
         });
 
+        const actions = async () => (await stored('key-aaaaaaaa')).events.map((event) => event.action);
+
+        it('traces a model service error with its status and stack, and never shows the trace to the member', async () => {
+            ai.behavior = async () => {
+                throw Object.assign(new Error('Rate limit reached'), { status: 429 });
+            };
+            await failed();
+
+            const { events } = await stored('key-aaaaaaaa');
+
+            expect(events.map((event) => event.action)).toEqual([
+                'CREATED',
+                'LLM_FAILED',
+                'FAILED',
+            ]);
+            expect(events[0]).toMatchObject({
+                data: {
+                    cost: 1, systems: ['BLOOD'], hasQuestion: false,
+                }, 
+            });
+            expect(events[1]).toMatchObject({
+                message: 'AI API error 429: Rate limit reached',
+                data: {
+                    failureType: 'INFRASTRUCTURE', stack: expect.stringMatching(/^Error: Rate limit reached\n\s+at /),
+                },
+            });
+            expect(events[2]).toMatchObject({
+                data: {
+                    reason: 'AI_ERROR', refundedPoints: 1,
+                }, 
+            });
+            expect(await service.get('u1', 'key-aaaaaaaa')).not.toHaveProperty('events');
+            expect((await service.list('u1'))[0]).not.toHaveProperty('events');
+        });
+
+        it('caps the stack in the trace', async () => {
+            ai.behavior = async () => {
+                throw new Error('x'.repeat(AI_REPORT_EVENT_TEXT_MAX * 2));
+            };
+            await failed();
+
+            const failedCall = (await stored('key-aaaaaaaa')).events.find((event) => event.action === 'LLM_FAILED');
+
+            expect(failedCall?.data.stack).toHaveLength(AI_REPORT_EVENT_TEXT_MAX);
+            expect(failedCall?.message).toHaveLength(AI_REPORT_EVENT_TEXT_MAX);
+        });
+
+        it('traces an unusable answer as an output failure, with the tokens it used', async () => {
+            ai.behavior = async () => {
+                throw new AiOutputError('TRUNCATED', {
+                    modelName: 'gpt-5-mini',
+                    usage: {
+                        inputTokens: 100, outputTokens: 4000,
+                    },
+                });
+            };
+            await failed();
+
+            expect((await stored('key-aaaaaaaa')).events[1]).toMatchObject({
+                action: 'LLM_FAILED',
+                message: 'AI output unusable: TRUNCATED',
+                data: {
+                    failureType: 'OUTPUT', model: 'gpt-5-mini', inputTokens: 100, outputTokens: 4000,
+                },
+            });
+        });
+
         it('says why when the model refuses', async () => {
             ai.behavior = async () => {
                 throw new AiOutputError('REFUSED');
@@ -475,6 +568,13 @@ describe('AiReportService', () => {
             expect(await stored('key-aaaaaaaa')).toMatchObject({
                 status: 'FAILED', failureReason: 'INVALID_OUTPUT',
             });
+            expect((await actions()).filter((action) => action !== 'QUALITY_WARNED')).toEqual([
+                'CREATED',
+                'LLM_SUCCEEDED',
+                'QUALITY_REJECTED',
+                'FAILED',
+            ]);
+            expect((await stored('key-aaaaaaaa')).events.find((event) => event.action === 'QUALITY_REJECTED')?.data.codes).not.toHaveLength(0);
             expect(await points()).toBe(10);
         });
 
@@ -515,6 +615,9 @@ describe('AiReportService', () => {
 
         expect(items[0]).toMatchObject({
             id: 'key-aaaaaaaa', status: 'FAILED', failureReason: 'STALE',
+        });
+        expect((await stored('key-aaaaaaaa')).events.at(-1)).toMatchObject({
+            action: 'FAILED', message: expect.stringMatching(/background job was lost/), data: { reason: 'STALE' },
         });
         expect(await points()).toBe(10);
 

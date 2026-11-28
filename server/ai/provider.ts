@@ -33,10 +33,13 @@ export type AiReportProvider = {
  */
 export class AiOutputError extends Error {
     readonly reason: 'REFUSED' | 'TRUNCATED' | 'UNPARSEABLE';
+    /** The model and tokens of the call that answered, when the service said; for the trace of the report */
+    readonly call: Omit<AiGeneration<unknown>, 'output'> | null;
 
-    constructor(reason: AiOutputError['reason']) {
+    constructor(reason: AiOutputError['reason'], call: AiOutputError['call'] = null) {
         super(`AI output unusable: ${reason}`);
         this.name = 'AiOutputError';
         this.reason = reason;
+        this.call = call;
     }
 }

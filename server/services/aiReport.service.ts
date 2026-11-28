@@ -21,15 +21,15 @@ import {
 import { assembleMultiReport } from '../../shared/report/assembleMultiReport';
 import { assembleSingleReport } from '../../shared/report/assembleSingleReport';
 import type { MultiReportSystem } from '../../shared/report/systems';
-import type {
-    AiReportItem, AiReportSummary,
+import {
+    aiReportItemSchema, type AiReportItem, type AiReportSummary,
 } from '../../shared/schemas/api/aiReport.schema';
 import type { AiUsageRecord } from '../../shared/schemas/firestore/aiUsage.schema';
 import {
     AI_REPORT_SECTIONS, type AiAnalysisInput, type AiAnalysisOutput, type AiCandidate,
 } from '../../shared/schemas/firestore/aiAnalysis.schema';
 import {
-    aiReportDocSchema, type AiReportDoc, type AiReportSource,
+    AI_REPORT_EVENT_TEXT_MAX, aiReportDocSchema, type AiReportDoc, type AiReportEvent, type AiReportFailureReason, type AiReportFailureType, type AiReportSource,
 } from '../../shared/schemas/firestore/aiReport.schema';
 import type { SnapshotBlock } from '../../shared/schemas/firestore/reportSnapshot.schema';
 import { aiReportCost } from '../../shared/utils/multiDimensionPricing';
@@ -64,7 +64,7 @@ type AiReportServiceOptions = {
     clock?: () => number;
 };
 
-type FailureReason = 'TIMEOUT' | 'AI_ERROR' | 'INVALID_OUTPUT' | 'REFUSED' | 'TRUNCATED' | 'UNPARSEABLE' | 'STALE';
+type FailureReason = AiReportFailureReason;
 
 type Made = {
     failed: true;
@@ -77,6 +77,30 @@ type Accepted = {
 };
 
 const chargeTransactionId = (id: string) => `ai_report_${id}`;
+
+/** How a report ends, for its trace: a readable line and the facts behind it. */
+type Ending = {
+    message: string;
+    data: AiReportEvent['data'];
+};
+
+const cut = (text: string) => text.slice(0, AI_REPORT_EVENT_TEXT_MAX);
+
+/** The stack of an error when there is one (it starts with the message), else its message. */
+const stackOf = (error: unknown): string => cut(error instanceof Error && error.stack ? error.stack : errorMessage(error));
+
+/** The error as the service gave it: an HTTP status first when there is one, as orderflow-agent logs it. */
+function describeError(error: unknown): string {
+    const status = typeof error === 'object' && error !== null && 'status' in error ? (error as { status?: unknown }).status : undefined;
+    const message = errorMessage(error);
+
+    return cut(typeof status === 'number' ? `AI API error ${status}: ${message}` : message);
+}
+
+const STALE_ENDING: Ending = {
+    message: `no result within ${REPORT_STALE_AFTER_MS / 1000}s of creation: the background job was lost`,
+    data: {},
+};
 
 /** The sentences of a block of a report, when it has any. */
 const textsOf = (blocks: readonly SnapshotBlock[], key: string, kind?: string): string[] => blocks
@@ -290,6 +314,16 @@ export class AiReportService extends BaseService {
                 question: question ?? null,
                 status: 'GENERATING',
                 failureReason: null,
+                events: [
+                    {
+                        at: now,
+                        action: 'CREATED',
+                        message: null,
+                        data: {
+                            cost, systems: [...systems], hasQuestion: Boolean(question),
+                        },
+                    },
+                ],
                 // The facts are laid out at once; the AI's parts are added to them when it is done
                 blocks: factBlocks(contents),
                 cost,
@@ -340,7 +374,7 @@ export class AiReportService extends BaseService {
         const stale = rows.filter(({ doc }) => this.isStale(doc));
 
         if (stale.length > 0) {
-            await Promise.all(stale.map(({ id }) => this.fail(uid, id, 'STALE')));
+            await Promise.all(stale.map(({ id }) => this.fail(uid, id, 'STALE', [], STALE_ENDING)));
             rows = await read();
         }
 
@@ -348,7 +382,7 @@ export class AiReportService extends BaseService {
             .filter(({ doc }) => doc.expiresAt > now)
             .map(({
                 id, doc: {
-                    blocks: _blocks, modelName: _modelName, promptVersion: _promptVersion, ...rest
+                    blocks: _blocks, modelName: _modelName, promptVersion: _promptVersion, events: _events, ...rest
                 },
             }) => ({
                 id, ...rest,
@@ -368,15 +402,16 @@ export class AiReportService extends BaseService {
         let doc = await read();
 
         if (this.isStale(doc)) {
-            await this.fail(uid, id, 'STALE');
+            await this.fail(uid, id, 'STALE', [], STALE_ENDING);
             doc = await read();
         }
 
         if (doc.expiresAt <= this.clock()) throw new NotFoundError('AI report');
 
-        return {
+        // Parsing drops the trace, which is for the back office only
+        return aiReportItemSchema.parse({
             id, ...doc,
-        };
+        });
     }
 
     /** The member deletes one of their reports. One still being made is refused: the worker would give the points back or finish it. */
@@ -426,19 +461,28 @@ export class AiReportService extends BaseService {
     private async generate(uid: string, id: string, request: AiAnalysisInput): Promise<void> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+        // What happened, written with the outcome in one transaction
+        const trace: AiReportEvent[] = [];
 
         try {
-            const made = await this.make(request, controller.signal, uid, id);
+            const made = await this.make(request, controller.signal, uid, id, trace);
 
             if (made.failed) {
-                await this.fail(uid, id, 'INVALID_OUTPUT');
+                await this.fail(uid, id, 'INVALID_OUTPUT', trace, {
+                    message: 'rejected by quality checks', data: {},
+                });
 
                 return;
             }
 
-            await this.complete(uid, id, made);
+            await this.complete(uid, id, made, trace);
         } catch (error) {
-            await this.fail(uid, id, this.reasonFor(error, controller.signal), error);
+            const reason = this.reasonFor(error, controller.signal);
+
+            await this.fail(uid, id, reason, trace, {
+                message: reason === 'TIMEOUT' ? `timed out after ${this.timeoutMs / 1000}s` : describeError(error),
+                data: { stack: stackOf(error) },
+            });
         } finally {
             clearTimeout(timer);
         }
@@ -452,8 +496,29 @@ export class AiReportService extends BaseService {
     }
 
     /** Ask the mentor, check the answer, and turn its sections into blocks. */
-    private async make(input: AiAnalysisInput, signal: AbortSignal, uid: string, id: string): Promise<Made> {
-        const generation = await this.getProvider().generate(input, { signal });
+    private async make(input: AiAnalysisInput, signal: AbortSignal, uid: string, id: string, trace: AiReportEvent[]): Promise<Made> {
+        const startedAt = this.clock();
+        let generation: Awaited<ReturnType<AiReportProvider['generate']>>;
+
+        try {
+            generation = await this.getProvider().generate(input, { signal });
+        } catch (error) {
+            trace.push(this.llmFailed(error, signal, startedAt));
+            throw error;
+        }
+
+        trace.push({
+            at: this.clock(),
+            action: 'LLM_SUCCEEDED',
+            message: null,
+            data: {
+                model: generation.modelName,
+                inputTokens: generation.usage.inputTokens,
+                outputTokens: generation.usage.outputTokens,
+                latencyMs: this.clock() - startedAt,
+                estimatedCost: this.estimateCost(generation.usage),
+            },
+        });
 
         await this.recordUsage(uid, id, generation.modelName, generation.usage);
 
@@ -467,10 +532,22 @@ export class AiReportService extends BaseService {
             })
             : null;
 
-        if (quality && quality.warnings.length > 0) this.logQualityWarnings(uid, id, quality.warnings.map((finding) => finding.code));
+        if (quality && quality.warnings.length > 0) {
+            const codes = quality.warnings.map((finding) => finding.code);
+
+            this.logQualityWarnings(uid, id, codes);
+            trace.push({
+                at: this.clock(), action: 'QUALITY_WARNED', message: codes.join(', '), data: { codes },
+            });
+        }
 
         if (!output || !quality || quality.fatal.length > 0) {
-            this.logRejected(uid, id, quality?.fatal.map((finding) => finding.code) ?? ['SCHEMA']);
+            const codes = quality?.fatal.map((finding) => finding.code) ?? ['SCHEMA'];
+
+            this.logRejected(uid, id, codes);
+            trace.push({
+                at: this.clock(), action: 'QUALITY_REJECTED', message: codes.join(', '), data: { codes },
+            });
 
             return { failed: true };
         }
@@ -480,6 +557,38 @@ export class AiReportService extends BaseService {
             blocks: aiBlocks(output, input.sources.map((source) => source.system)),
             modelName: generation.modelName,
             promptVersion: REPORT_PROMPT_VERSION,
+        };
+    }
+
+    /** The call to the model failed: whether the service could not be used or it answered with something unusable, and how. */
+    private llmFailed(error: unknown, signal: AbortSignal, startedAt: number): AiReportEvent {
+        const latencyMs = this.clock() - startedAt;
+
+        if (error instanceof AiOutputError) {
+            return {
+                at: this.clock(),
+                action: 'LLM_FAILED',
+                message: error.message,
+                data: {
+                    failureType: 'OUTPUT' satisfies AiReportFailureType,
+                    model: error.call?.modelName ?? null,
+                    inputTokens: error.call?.usage.inputTokens ?? null,
+                    outputTokens: error.call?.usage.outputTokens ?? null,
+                    estimatedCost: error.call ? this.estimateCost(error.call.usage) : null,
+                    latencyMs,
+                },
+            };
+        }
+
+        return {
+            at: this.clock(),
+            action: 'LLM_FAILED',
+            message: signal.aborted ? `timed out after ${this.timeoutMs / 1000}s` : describeError(error),
+            data: {
+                failureType: 'INFRASTRUCTURE' satisfies AiReportFailureType,
+                latencyMs,
+                stack: stackOf(error),
+            },
         };
     }
 
@@ -500,7 +609,7 @@ export class AiReportService extends BaseService {
         });
     }
 
-    private async complete(uid: string, id: string, made: Extract<Made, { failed: false }>): Promise<void> {
+    private async complete(uid: string, id: string, made: Extract<Made, { failed: false }>, trace: AiReportEvent[]): Promise<void> {
         const ref = this.repository.aiReportRef(uid, id);
 
         await this.repository.runTransaction(async (tx) => {
@@ -514,13 +623,28 @@ export class AiReportService extends BaseService {
             if (doc.status !== 'GENERATING') return;
 
             tx.update(ref, {
-                status: 'COMPLETED', blocks: [...doc.blocks, ...made.blocks], modelName: made.modelName, promptVersion: made.promptVersion,
+                status: 'COMPLETED',
+                blocks: [...doc.blocks, ...made.blocks],
+                modelName: made.modelName,
+                promptVersion: made.promptVersion,
+                events: [
+                    ...doc.events,
+                    ...trace,
+                    {
+                        at: this.clock(),
+                        action: 'COMPLETED',
+                        message: null,
+                        data: {
+                            model: made.modelName, promptVersion: made.promptVersion,
+                        },
+                    },
+                ],
             });
         });
     }
 
     /** Mark the report failed and give the points back, in one transaction so the refund happens exactly once. */
-    private async fail(uid: string, id: string, reason: FailureReason, error?: unknown): Promise<void> {
+    private async fail(uid: string, id: string, reason: FailureReason, trace: AiReportEvent[], ending: Ending): Promise<void> {
         const ref = this.repository.aiReportRef(uid, id);
 
         await this.repository.runTransaction(async (tx) => {
@@ -528,7 +652,9 @@ export class AiReportService extends BaseService {
 
             if (!snap.exists) return;
 
-            if (aiReportDocSchema.parse(snap.data()).status !== 'GENERATING') return;
+            const doc = aiReportDocSchema.parse(snap.data());
+
+            if (doc.status !== 'GENERATING') return;
 
             const refund = await this.points.planRefund(tx, {
                 uid,
@@ -539,7 +665,20 @@ export class AiReportService extends BaseService {
 
             refund?.apply();
             tx.update(ref, {
-                status: 'FAILED', failureReason: reason,
+                status: 'FAILED',
+                failureReason: reason,
+                events: [
+                    ...doc.events,
+                    ...trace,
+                    {
+                        at: this.clock(),
+                        action: 'FAILED',
+                        message: cut(ending.message),
+                        data: {
+                            ...ending.data, reason, refundedPoints: refund && !refund.alreadyDone ? doc.cost : 0,
+                        },
+                    },
+                ],
             });
         });
 
@@ -547,7 +686,7 @@ export class AiReportService extends BaseService {
             action: 'fail',
             userId: uid,
             data: {
-                id, reason, detail: error ? errorMessage(error).slice(0, 200) : undefined,
+                id, reason, detail: ending.message.slice(0, 200),
             },
         });
     }
@@ -555,17 +694,25 @@ export class AiReportService extends BaseService {
     private async recordUsage(uid: string, id: string, modelName: string, usage: {
         inputTokens: number; outputTokens: number;
     }): Promise<void> {
-        const price = this.pricing();
         const record: AiUsageRecord = {
             userId: uid,
             reportId: id,
             modelName,
             inputTokens: usage.inputTokens,
             outputTokens: usage.outputTokens,
-            estimatedCost: (usage.inputTokens / 1_000_000) * price.inputPerMtok + (usage.outputTokens / 1_000_000) * price.outputPerMtok,
+            estimatedCost: this.estimateCost(usage),
             createdAt: this.clock(),
         };
 
         await this.repository.usageRef().set(record);
+    }
+
+    /** In USD, at the configured price. */
+    private estimateCost(usage: {
+        inputTokens: number; outputTokens: number;
+    }): number {
+        const price = this.pricing();
+
+        return (usage.inputTokens / 1_000_000) * price.inputPerMtok + (usage.outputTokens / 1_000_000) * price.outputPerMtok;
     }
 }

@@ -53,11 +53,19 @@ export class OpenAiReportProvider implements AiReportProvider {
         }, { signal: options.signal });
 
         const choice = completion.choices[0];
+        const call = completion.usage
+            ? {
+                modelName: completion.model,
+                usage: {
+                    inputTokens: completion.usage.prompt_tokens, outputTokens: completion.usage.completion_tokens,
+                },
+            }
+            : null;
 
-        if (!choice || !completion.usage) throw new AiOutputError('UNPARSEABLE');
-        if (choice.message.refusal || choice.finish_reason === 'content_filter') throw new AiOutputError('REFUSED');
-        if (choice.finish_reason === 'length') throw new AiOutputError('TRUNCATED');
-        if (!choice.message.parsed) throw new AiOutputError('UNPARSEABLE');
+        if (!choice || !completion.usage) throw new AiOutputError('UNPARSEABLE', call);
+        if (choice.message.refusal || choice.finish_reason === 'content_filter') throw new AiOutputError('REFUSED', call);
+        if (choice.finish_reason === 'length') throw new AiOutputError('TRUNCATED', call);
+        if (!choice.message.parsed) throw new AiOutputError('UNPARSEABLE', call);
 
         return {
             output: choice.message.parsed,
