@@ -8,10 +8,12 @@ import {
 import {
     createFirebaseAuthDirectory, type AuthAccount, type AuthDirectory,
 } from '../utils/firebaseAuthDirectory';
-import type {
-    AdminUserDetail, AdminUserList, AdminUserListItem, AdminUserListQuery,
+import {
+    ADMIN_USER_AI_REPORT_LIMIT,
+    type AdminUserDetail, type AdminUserList, type AdminUserListItem, type AdminUserListQuery,
 } from '../../shared/schemas/api/adminUsers.schema';
 import { mapLimit } from '../utils/mapLimit';
+import { systemLabel } from '../utils/systemLabel';
 import { epochMsSchema } from '../../shared/schemas/common';
 import {
     BusinessLogicError, NotFoundError, ValidationError, errorMessage,
@@ -97,11 +99,13 @@ export class AdminUserService extends BaseService {
             runeDraws,
             hexagramDraws,
             reportSnapshots,
+            aiReports,
         ] = await Promise.all([
             this.readUsage(uid, 'tarotDraws'),
             this.readUsage(uid, 'runeDraws'),
             this.readUsage(uid, 'hexagramDraws'),
             this.readUsage(uid, 'reportSnapshots'),
+            this.readAiReports(uid),
         ]);
 
         this.logInfo('member detail viewed', {
@@ -126,6 +130,7 @@ export class AdminUserService extends BaseService {
             usage: {
                 tarotDraws, runeDraws, hexagramDraws, reportSnapshots,
             },
+            aiReports,
         };
     }
 
@@ -235,6 +240,36 @@ export class AdminUserService extends BaseService {
         } catch (error) {
             this.logError('could not count the multi-dimension reports', {
                 action: 'list',
+                data: { targetUid: uid },
+                error,
+            });
+
+            return null;
+        }
+    }
+
+    private async readAiReports(uid: string): Promise<AdminUserDetail['aiReports']> {
+        try {
+            // One more than the limit tells whether there were more
+            const rows = await this.repository.listAiReports(uid, ADMIN_USER_AI_REPORT_LIMIT + 1);
+
+            return {
+                items: rows.slice(0, ADMIN_USER_AI_REPORT_LIMIT).map((row) => ({
+                    id: row.id,
+                    createdAt: row.createdAt,
+                    status: row.status,
+                    failureReason: row.failureReason,
+                    cost: row.cost,
+                    question: row.question,
+                    sources: row.sources.map((source) => ({
+                        system: source.system, label: systemLabel(source.system), position: source.position,
+                    })),
+                })),
+                truncated: rows.length > ADMIN_USER_AI_REPORT_LIMIT,
+            };
+        } catch (error) {
+            this.logError('could not list the AI reports', {
+                action: 'getDetail',
                 data: { targetUid: uid },
                 error,
             });

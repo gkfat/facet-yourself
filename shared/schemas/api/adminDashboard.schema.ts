@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { epochMsSchema } from '../common';
 import { MAPPING_SYSTEMS } from '../../ontology/schema';
-import { AI_REPORT_STATUSES } from '../firestore/aiReport.schema';
 import { POINT_TRANSACTION_REASONS } from '../firestore/points.schema';
 
 export const ADMIN_DASHBOARD_DEFAULT_DAYS = 30;
@@ -71,11 +70,12 @@ export const adminDailyAiCostSchema = z.object({
 });
 
 export const ADMIN_AI_REPORT_SCAN_LIMIT = 1000;
-export const ADMIN_AI_REPORT_QUESTION_LIMIT = 50;
+/** What a failed report without a stored reason is counted as. */
+export const ADMIN_AI_REPORT_UNKNOWN_FAILURE = 'UNKNOWN';
 
 /**
- * Multi-dimension AI reports: how many were made and how they ended, how many dimensions they used, and what the
- * members asked. The questions carry no member identity.
+ * Multi-dimension AI reports: how many were made and how they ended, and how many dimensions they used. Each report,
+ * with its member and trace, is in the analysis log (adminAiReportLogs.schema).
  */
 export const adminAiReportsSchema = z.object({
     days: z.array(z.object({
@@ -96,13 +96,6 @@ export const adminAiReportsSchema = z.object({
     })),
     /** The most dimensions one report used in the range; 0 when there is none. */
     maxDimensions: z.number().int().nonnegative(),
-    /** Newest first, only reports where the member wrote a question. */
-    questions: z.array(z.object({
-        createdAt: epochMsSchema,
-        status: z.enum(AI_REPORT_STATUSES),
-        systems: z.array(z.string().min(1)),
-        question: z.string().min(1),
-    })),
     /** How many reports were read to make these figures. */
     scanned: z.number().int().nonnegative(),
     /** True when there were more reports than the scan limit, so the oldest days are incomplete. */

@@ -8,6 +8,9 @@ import {
 } from '../../shared/schemas/firestore/user.schema';
 import { birthDataSchema } from '../../shared/schemas/api/profile.schema';
 import {
+    aiReportDocSchema, type AiReportDoc,
+} from '../../shared/schemas/firestore/aiReport.schema';
+import {
     bloodTypeSchema, genderSchema, mbtiTypeSchema,
 } from '../../shared/schemas/common';
 import { DatabaseError } from '../../shared/types/errors';
@@ -39,6 +42,22 @@ export type AdminUserProfile = z.infer<typeof profileSchema>;
 
 /** The collections under a member that the detail counts. */
 export type AdminUsageCollection = 'tarotDraws' | 'runeDraws' | 'hexagramDraws' | 'reportSnapshots';
+
+/** What the detail shows of one AI report: what went in and how it ended, never what was written. */
+export type AdminUserAiReportRow = Pick<AiReportDoc, 'sources' | 'question' | 'status' | 'failureReason' | 'cost' | 'createdAt'> & {
+    id: string;
+};
+
+const aiReportRowSchema = aiReportDocSchema.pick({
+    sources: true, question: true, status: true, failureReason: true, cost: true, createdAt: true,
+});
+
+/** One AI report as the analysis log shows it: everything but the report text. */
+export type AdminUserAiReportTrace = Omit<AiReportDoc, 'blocks'> & {
+    id: string;
+};
+
+const aiReportTraceSchema = aiReportDocSchema.omit({ blocks: true });
 
 const rowSchema = userDocSchema.pick({
     email: true, createdAt: true,
@@ -92,6 +111,40 @@ export class AdminUserRepository extends BaseRepository<UserDoc> {
         const snapshot = await this.collection.doc(uid).collection('aiReports').where('status', '==', 'COMPLETED').count().get();
 
         return snapshot.data().count;
+    }
+
+    /** The member's AI reports, newest first; the report text itself is never read. */
+    async listAiReports(uid: string, limit: number): Promise<AdminUserAiReportRow[]> {
+        const snapshot = await this.collection.doc(uid).collection('aiReports')
+            .orderBy('createdAt', 'desc')
+            .limit(limit)
+            .select('sources', 'question', 'status', 'failureReason', 'cost', 'createdAt')
+            .get();
+
+        return snapshot.docs.map((doc) => {
+            const parsed = aiReportRowSchema.safeParse(doc.data());
+
+            if (!parsed.success) throw new DatabaseError(`AI report ${uid}/${doc.id} is malformed`);
+
+            return {
+                id: doc.id, ...parsed.data,
+            };
+        });
+    }
+
+    /** One AI report of the member with its trace, or null when there is none; the report text itself is never read. */
+    async findAiReport(uid: string, id: string): Promise<AdminUserAiReportTrace | null> {
+        const snapshot = await this.collection.doc(uid).collection('aiReports').doc(id).get();
+
+        if (!snapshot.exists) return null;
+
+        const parsed = aiReportTraceSchema.safeParse(snapshot.data());
+
+        if (!parsed.success) throw new DatabaseError(`AI report ${uid}/${id} is malformed`);
+
+        return {
+            id, ...parsed.data,
+        };
     }
 
     private toRow(uid: string, data: Record<string, unknown>): AdminUserRow {

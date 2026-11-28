@@ -944,7 +944,7 @@ paths:
     get:
       operationId: adminGetUserDetail
       summary: "後台：查看會員詳細資訊"
-      description: "僅限超級管理員。回傳該會員的列表欄位、個人資料（生日、星座、出生時間地點、性別、血型、MBTI）與使用狀況（點數、多維度報告、單維度報告快照、塔羅／盧恩／卦象紀錄筆數）；不含測驗作答或報告內容。每次查看記錄管理員與對象（不記內容），回應 private、no-store。單一計數讀取失敗為 null。會員不存在回 404。"
+      description: "僅限超級管理員。回傳該會員的列表欄位、個人資料（生日、星座、出生時間地點、性別、血型、MBTI）與使用狀況（點數、多維度報告、單維度報告快照、塔羅／盧恩／卦象紀錄筆數），以及各 AI 報告的輸入與成功／失敗；不含測驗作答或報告內容。每次查看記錄管理員與對象（不記內容），回應 private、no-store。單一計數讀取失敗為 null。會員不存在回 404。"
       tags: [Admin]
       parameters:
         - name: id
@@ -1207,7 +1207,7 @@ paths:
     get:
       operationId: adminDashboardAiReports
       summary: "後台：多維度 AI 報告使用狀況"
-      description: "僅限超級管理員。依台北日期統計成功與失敗次數、各報告使用的維度數與最大值，並列出使用者的提問（不含使用者身分）；只讀取最近的一批報告。"
+      description: "僅限超級管理員。依台北日期統計成功與失敗次數、各報告使用的維度數與最大值；每份報告的使用者、提問與 AI log 見 /admin/ai-report-logs。只讀取最近的一批報告。"
       tags: [Admin]
       parameters:
         - name: days
@@ -1247,17 +1247,6 @@ paths:
                         dimensions: { type: integer }
                         count: { type: integer }
                   maxDimensions: { type: integer }
-                  questions:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        createdAt: { type: integer }
-                        status: { type: string }
-                        systems:
-                          type: array
-                          items: { type: string }
-                        question: { type: string }
                   scanned: { type: integer }
                   truncated: { type: boolean }
         "400":
@@ -1266,6 +1255,138 @@ paths:
           "$ref": "#/components/responses/Unauthorized"
         "403":
           "$ref": "#/components/responses/Forbidden"
+  "/admin/ai-report-logs":
+    get:
+      operationId: adminListAiReportLogs
+      summary: "後台：多維度報告紀錄"
+      description: "僅限超級管理員。依時間新到舊列出期間內的 AI 報告（最多 200 份），含使用者（uid、email）、維度、提問、成功／失敗與失敗原因，並統計各狀態與失敗原因次數；可依狀態篩選。含個人資料：每次讀取記錄管理員，回應 private、no-store。不含報告內容；只讀取最近的一批報告。"
+      tags: [Admin]
+      parameters:
+        - name: days
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 60
+            default: 30
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [GENERATING, COMPLETED, FAILED]
+      responses:
+        "200":
+          description: "報告紀錄"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  totals:
+                    type: object
+                    properties:
+                      completed: { type: integer }
+                      failed: { type: integer }
+                      generating: { type: integer }
+                  failureReasons:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        reason: { type: string }
+                        count: { type: integer }
+                  items:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        uid: { type: string }
+                        email: { type: string, nullable: true }
+                        id: { type: string }
+                        createdAt: { type: integer }
+                        status: { type: string, enum: [GENERATING, COMPLETED, FAILED] }
+                        failureReason: { type: string, nullable: true }
+                        cost: { type: integer }
+                        systems:
+                          type: array
+                          items: { type: string }
+                        question: { type: string, nullable: true }
+                  matched: { type: integer }
+                  scanned: { type: integer }
+                  truncated: { type: boolean }
+        "400":
+          description: "參數無效"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+  "/admin/ai-report-logs/{uid}/{id}":
+    get:
+      operationId: adminGetAiReportLog
+      summary: "後台：單份報告的 AI log"
+      description: "僅限超級管理員。回傳該報告的使用者、輸入（各維度與當時結果、提問）、模型與 prompt 版本，以及事件時間軸（建立扣點、AI 呼叫成功或失敗的 model／tokens／耗時／成本／錯誤 stack、品質檢查、完成或失敗退點）；不含報告內容。追蹤功能上線前的報告事件為空陣列。每次讀取記錄管理員與對象，回應 private、no-store。報告不存在回 404。"
+      tags: [Admin]
+      parameters:
+        - name: uid
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: "報告追蹤"
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  uid: { type: string }
+                  email: { type: string, nullable: true }
+                  id: { type: string }
+                  createdAt: { type: integer }
+                  status: { type: string, enum: [GENERATING, COMPLETED, FAILED] }
+                  failureReason: { type: string, nullable: true }
+                  cost: { type: integer }
+                  systems:
+                    type: array
+                    items: { type: string }
+                  question: { type: string, nullable: true }
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        system: { type: string }
+                        label: { type: string }
+                        position: { type: string }
+                  modelName: { type: string, nullable: true }
+                  promptVersion: { type: string, nullable: true }
+                  expiresAt: { type: integer }
+                  events:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        at: { type: integer }
+                        action: { type: string, enum: [CREATED, LLM_SUCCEEDED, LLM_FAILED, QUALITY_WARNED, QUALITY_REJECTED, COMPLETED, FAILED] }
+                        message: { type: string, nullable: true }
+                        data:
+                          type: object
+                          description: "事件細節：model、inputTokens、outputTokens、latencyMs、estimatedCost、failureType（INFRASTRUCTURE／OUTPUT）、reason、refundedPoints、codes、stack 等；不含模型輸出內容"
+                          additionalProperties: true
+        "400":
+          description: "參數無效"
+        "401":
+          "$ref": "#/components/responses/Unauthorized"
+        "403":
+          "$ref": "#/components/responses/Forbidden"
+        "404":
+          "$ref": "#/components/responses/NotFound"
   "/cron/data-expiry":
     get:
       operationId: runDataExpiry
@@ -3581,7 +3702,32 @@ components:
             reportSnapshots:
               type: integer
               nullable: true
-      required: [uid, email, createdAt, lastSignInAt, disabled, pointBalance, multiReportCount, profile, usage]
+        aiReports:
+          type: object
+          nullable: true
+          description: "會員的 AI 報告，新到舊最多 50 份：輸入（維度、當時結果、提問）與成功／失敗（含失敗原因代碼），不含報告內文與 raw log；讀取失敗為 null"
+          properties:
+            items:
+              type: array
+              items:
+                type: object
+                properties:
+                  id: { type: string }
+                  createdAt: { type: integer }
+                  status: { type: string, enum: [GENERATING, COMPLETED, FAILED] }
+                  failureReason: { type: string, nullable: true }
+                  cost: { type: integer }
+                  question: { type: string, nullable: true }
+                  sources:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        system: { type: string }
+                        label: { type: string }
+                        position: { type: string }
+            truncated: { type: boolean }
+      required: [uid, email, createdAt, lastSignInAt, disabled, pointBalance, multiReportCount, profile, usage, aiReports]
     HoroscopeBody:
       type: object
       properties:

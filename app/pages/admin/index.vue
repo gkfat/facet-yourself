@@ -305,6 +305,14 @@
                                 ]"
                                 aria-label="每日 AI 報告成功與失敗次數"
                             />
+                            <v-btn
+                                to="/admin/ai-report-logs"
+                                variant="text"
+                                size="small"
+                                append-icon="mdi-chevron-right"
+                            >
+                                查看每份報告的使用者、提問與 AI log
+                            </v-btn>
 
                             <h3 class="sub-title">
                                 每份報告使用的維度數
@@ -326,57 +334,8 @@
                                 </v-chip>
                             </div>
 
-                            <h3 class="sub-title">
-                                使用者的提問（最新 {{ aiReports.data.value.questions.length }} 筆）
-                            </h3>
-                            <p
-                                v-if="aiReports.data.value.questions.length === 0"
-                                class="text-medium-emphasis"
-                            >
-                                期間內沒有人填寫提問
-                            </p>
-                            <v-table
-                                v-else
-                                density="comfortable"
-                            >
-                                <thead>
-                                    <tr>
-                                        <th class="text-no-wrap">
-                                            時間
-                                        </th>
-                                        <th>提問</th>
-                                        <th>維度</th>
-                                        <th class="text-no-wrap">
-                                            結果
-                                        </th>
-                                    </tr>
-                                </thead>
-                                <tbody>
-                                    <tr
-                                        v-for="entry in aiReports.data.value.questions"
-                                        :key="`${entry.createdAt}-${entry.question}`"
-                                    >
-                                        <td class="text-no-wrap">
-                                            {{ formatAdminTime(entry.createdAt) }}
-                                        </td>
-                                        <td class="question">
-                                            {{ entry.question }}
-                                        </td>
-                                        <td>{{ entry.systems.join('、') }}</td>
-                                        <td class="text-no-wrap">
-                                            <v-chip
-                                                :color="STATUS_COLORS[entry.status]"
-                                                size="small"
-                                                variant="tonal"
-                                            >
-                                                {{ STATUS_LABELS[entry.status] }}
-                                            </v-chip>
-                                        </td>
-                                    </tr>
-                                </tbody>
-                            </v-table>
                             <p class="note">
-                                提問是使用者填寫的原文，不顯示是誰問的。報告只保存 3 個月。<template v-if="aiReports.data.value.truncated">
+                                報告只保存 3 個月。<template v-if="aiReports.data.value.truncated">
                                     期間內的報告超過 {{ aiReports.data.value.scanned.toLocaleString('zh-TW') }} 筆，只統計最新的這些，較早日期的次數不完整。
                                 </template>
                             </p>
@@ -412,17 +371,7 @@ const REASON_LABELS: Record<string, string> = {
     PURCHASE: '購買',
 };
 
-const STATUS_LABELS: Record<string, string> = {
-    COMPLETED: '成功',
-    FAILED: '失敗',
-    GENERATING: '進行中',
-};
 
-const STATUS_COLORS: Record<string, string> = {
-    COMPLETED: 'success',
-    FAILED: 'error',
-    GENERATING: 'warning',
-};
 
 const members = useAdminResource<AdminMembersSummary>('/api/admin/dashboard/members');
 const aiReports = useAdminResource<AdminAiReports>('/api/admin/dashboard/ai-reports', { days: DAYS });

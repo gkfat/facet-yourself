@@ -2,6 +2,7 @@ import {
     beforeEach, describe, expect, it, vi,
 } from 'vitest';
 import { FakeFirestore } from '../test-utils/fakeFirestore';
+import { ADMIN_USER_AI_REPORT_LIMIT } from '../../shared/schemas/api/adminUsers.schema';
 import {
     BusinessLogicError, NotFoundError, ValidationError,
 } from '../../shared/types/errors';
@@ -242,6 +243,117 @@ describe('AdminUserService', () => {
                 gender: null,
                 mbtiExpiresAt: null,
                 profileUpdatedAt: null,
+            });
+        });
+
+        describe('AI reports', () => {
+            beforeEach(async () => {
+                await db.doc('users/a').set({
+                    email: 'a@example.com', createdAt: 10,
+                });
+            });
+
+            const report = (uid: string, id: string, fields: Record<string, unknown>) => db.doc(`users/${uid}/aiReports/${id}`).set({
+                sources: [
+                    {
+                        system: 'ZODIAC', snapshotId: 'snap-z', position: '金牛座',
+                    }, {
+                        system: 'MBTI', snapshotId: 'snap-m', position: 'INTJ',
+                    },
+                ],
+                question: null,
+                status: 'COMPLETED',
+                failureReason: null,
+                blocks: [
+                    {
+                        type: 'text', text: '報告內文',
+                    },
+                ],
+                cost: 3,
+                modelName: 'model',
+                promptVersion: 'v1',
+                createdAt: 100,
+                expiresAt: 1000,
+                ...fields,
+            });
+
+            it('lists the member\'s reports newest first, with their inputs and how they ended, never their text', async () => {
+                await report('a', 'r1', { createdAt: 100 });
+                await report('a', 'r2', {
+                    createdAt: 200, status: 'FAILED', failureReason: 'TIMEOUT', question: '我適合換工作嗎？',
+                });
+                await report('a', 'r3', {
+                    createdAt: 300, status: 'GENERATING',
+                });
+                await report('b', 'other', { createdAt: 400 });
+
+                const detail = await service.getDetail(ADMIN, 'a');
+
+                expect(detail.aiReports?.truncated).toBe(false);
+                expect(detail.aiReports?.items.map((item) => [
+                    item.id,
+                    item.status,
+                    item.failureReason,
+                ])).toEqual([
+                    [
+                        'r3',
+                        'GENERATING',
+                        null,
+                    ],
+                    [
+                        'r2',
+                        'FAILED',
+                        'TIMEOUT',
+                    ],
+                    [
+                        'r1',
+                        'COMPLETED',
+                        null,
+                    ],
+                ]);
+                expect(detail.aiReports?.items[1]).toEqual({
+                    id: 'r2',
+                    createdAt: 200,
+                    status: 'FAILED',
+                    failureReason: 'TIMEOUT',
+                    cost: 3,
+                    question: '我適合換工作嗎？',
+                    sources: [
+                        {
+                            system: 'ZODIAC', label: '星座', position: '金牛座',
+                        }, {
+                            system: 'MBTI', label: 'MBTI', position: 'INTJ',
+                        },
+                    ],
+                });
+                expect(JSON.stringify(detail)).not.toMatch(/報告內文|snap-/);
+            });
+
+            it('lists only the newest up to the limit and says there are more', async () => {
+                await Promise.all(Array.from({ length: ADMIN_USER_AI_REPORT_LIMIT + 1 }, (_, index) => report('a', `r${index}`, { createdAt: index + 1 })));
+
+                const detail = await service.getDetail(ADMIN, 'a');
+
+                expect(detail.aiReports?.items).toHaveLength(ADMIN_USER_AI_REPORT_LIMIT);
+                expect(detail.aiReports?.items[0]?.createdAt).toBe(ADMIN_USER_AI_REPORT_LIMIT + 1);
+                expect(detail.aiReports?.truncated).toBe(true);
+            });
+
+            it('shows the rest of the detail when the reports cannot be read', async () => {
+                await db.doc('users/a/aiReports/broken').set({
+                    status: 'COMPLETED', createdAt: 100,
+                });
+
+                const detail = await service.getDetail(ADMIN, 'a');
+
+                expect(detail.aiReports).toBeNull();
+                expect(detail.uid).toBe('a');
+            });
+
+            it('is empty for a member with no reports', async () => {
+                expect((await service.getDetail(ADMIN, 'a')).aiReports).toEqual({
+                    items: [], truncated: false,
+                });
             });
         });
 

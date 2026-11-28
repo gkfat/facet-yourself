@@ -23,12 +23,15 @@ export type AiUsageTotals = {
 };
 
 /** The part of an AI report the dashboard reads. */
-export type AiReportRow = Pick<AiReportDoc, 'status' | 'question' | 'createdAt'> & {
+export type AiReportRow = Pick<AiReportDoc, 'status' | 'question' | 'createdAt' | 'failureReason' | 'cost'> & {
+    id: string;
+    /** The member the report belongs to (users/{uid}/aiReports/{id}). */
+    uid: string;
     systems: string[];
 };
 
 const aiReportRowSchema = aiReportDocSchema.pick({
-    status: true, question: true, createdAt: true, sources: true,
+    status: true, question: true, createdAt: true, sources: true, failureReason: true, cost: true,
 });
 
 export type DrawGroup = 'tarotDraws' | 'runeDraws' | 'hexagramDraws';
@@ -87,13 +90,13 @@ export class AdminStatsRepository extends BaseRepository<UserDoc> {
         };
     }
 
-    /** The newest AI reports made since `since`, at most `limit`; only the fields the dashboard reads are fetched. */
+    /** The newest AI reports made since `since`, at most `limit`; only the fields the back office lists are fetched, never the report or its trace. */
     async listAiReports(since: number, limit: number): Promise<AiReportRow[]> {
         const snapshot = await this.db.collectionGroup('aiReports')
             .where('createdAt', '>=', since)
             .orderBy('createdAt', 'desc')
             .limit(limit)
-            .select('status', 'question', 'createdAt', 'sources')
+            .select('status', 'question', 'createdAt', 'sources', 'failureReason', 'cost')
             .get();
 
         return snapshot.docs.map((doc) => {
@@ -101,10 +104,18 @@ export class AdminStatsRepository extends BaseRepository<UserDoc> {
 
             if (!parsed.success) throw new DatabaseError(`AI report ${doc.id} is malformed`);
 
+            const [, uid] = doc.ref.path.split('/');
+
+            if (!uid) throw new DatabaseError(`AI report ${doc.ref.path} is not under a member`);
+
             return {
+                id: doc.id,
+                uid,
+                cost: parsed.data.cost,
                 status: parsed.data.status,
                 question: parsed.data.question,
                 createdAt: parsed.data.createdAt,
+                failureReason: parsed.data.failureReason,
                 systems: [...new Set(parsed.data.sources.map((source) => source.system))],
             };
         });

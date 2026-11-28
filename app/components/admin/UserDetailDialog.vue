@@ -63,6 +63,63 @@
                             </div>
                         </dl>
                     </section>
+                    <section class="section">
+                        <h3 class="section__title">
+                            多維度報告
+                        </h3>
+                        <p
+                            v-if="detail.aiReports === null"
+                            class="text-body-2 text-error"
+                        >
+                            無法讀取報告紀錄
+                        </p>
+                        <p
+                            v-else-if="detail.aiReports.items.length === 0"
+                            class="text-body-2 text-medium-emphasis"
+                        >
+                            沒有報告（報告只保存 3 個月）
+                        </p>
+                        <template v-else>
+                            <div
+                                v-for="report in detail.aiReports.items"
+                                :key="report.id"
+                                class="report"
+                            >
+                                <div class="report__head">
+                                    <span>{{ formatAdminTime(report.createdAt) }}</span>
+                                    <v-chip
+                                        :color="AI_REPORT_STATUS_COLORS[report.status]"
+                                        size="x-small"
+                                        variant="tonal"
+                                    >
+                                        {{ AI_REPORT_STATUS_LABELS[report.status] }}
+                                    </v-chip>
+                                    <span
+                                        v-if="report.status === 'FAILED'"
+                                        class="text-error"
+                                    >
+                                        {{ aiReportFailureLabel(report.failureReason) }}
+                                    </span>
+                                    <v-spacer />
+                                    <span class="text-medium-emphasis">{{ report.cost }} 點</span>
+                                </div>
+                                <div class="report__line">
+                                    <span class="report__label">維度</span>
+                                    <span>{{ report.sources.map((source) => `${source.label}：${source.position}`).join('、') }}</span>
+                                </div>
+                                <div class="report__line">
+                                    <span class="report__label">提問</span>
+                                    <span>{{ report.question ?? '—' }}</span>
+                                </div>
+                            </div>
+                            <p
+                                v-if="detail.aiReports.truncated"
+                                class="text-caption text-medium-emphasis"
+                            >
+                                只列出最新 {{ detail.aiReports.items.length }} 份
+                            </p>
+                        </template>
+                    </section>
                     <p class="text-caption text-medium-emphasis mb-0">
                         含個人資料，僅供管理用途；每次查看都會留下紀錄。
                     </p>
@@ -89,11 +146,14 @@ import {
 import {
     BLOOD_TYPE_LABELS, GENDER_LABELS, ZODIAC_LABELS,
 } from '../../../shared/constants/zodiacLabels';
-import { formatAdminTime } from '../../utils/adminFormat';
+import {
+    AI_REPORT_STATUS_COLORS, AI_REPORT_STATUS_LABELS, aiReportFailureLabel, formatAdminTime,
+} from '../../utils/adminFormat';
 
 const props = defineProps<{
     modelValue: boolean;
-    user: AdminUserListItem | null;
+    /** Only the uid is read: the window loads the rest itself */
+    user: Pick<AdminUserListItem, 'uid'> | null;
 }>();
 
 const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>();
@@ -262,6 +322,36 @@ function close() {
 
 .row dd {
     margin: 0;
+    overflow-wrap: anywhere;
+}
+
+.report {
+    padding: 8px 0;
+    border-bottom: 1px solid rgba(var(--v-theme-on-surface), 0.08);
+    font-size: 0.875rem;
+}
+
+.report__head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.report__line {
+    display: flex;
+    gap: 16px;
+    padding: 2px 0;
+}
+
+.report__label {
+    flex: none;
+    width: 3em;
+    color: rgba(var(--v-theme-on-surface), var(--v-medium-emphasis-opacity));
+}
+
+.report__line > :last-child {
     overflow-wrap: anywhere;
 }
 

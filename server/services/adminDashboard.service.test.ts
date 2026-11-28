@@ -203,7 +203,7 @@ describe('AdminDashboardService', () => {
             })),
             question,
             status,
-            failureReason: status === 'FAILED' ? 'timeout' : null,
+            failureReason: status === 'FAILED' ? 'TIMEOUT' : null,
             blocks: [],
             cost: 3,
             modelName: null,
@@ -259,20 +259,6 @@ describe('AdminDashboardService', () => {
             expect(result.maxDimensions).toBe(3);
         });
 
-        it('lists the questions newest first, with the dimensions named in Chinese and nobody identified', async () => {
-            const result = await service.aiReports(2);
-
-            expect(result.questions.map((entry) => entry.question)).toEqual([
-                '我適合換工作嗎？',
-                '最近壓力很大',
-                '想了解感情',
-            ]);
-            expect(result.questions[0]).toEqual({
-                createdAt: taipei(11, 9, 0) + 1000, status: 'COMPLETED', systems: ['星座', 'MBTI'], question: '我適合換工作嗎？',
-            });
-            expect(JSON.stringify(result)).not.toMatch(/u1|u2/);
-        });
-
         it('has nothing to say when there are no reports', async () => {
             const result = await new AdminDashboardService({
                 clock: () => Date.UTC(2027, 5, 1), cache: new TtlCache<unknown>(0),
@@ -283,8 +269,8 @@ describe('AdminDashboardService', () => {
             });
             expect(result.maxDimensions).toBe(0);
             expect(result.dimensionCounts).toEqual([]);
-            expect(result.questions).toEqual([]);
         });
+
     });
 
     it('answers repeated asks from the cache for a while', async () => {

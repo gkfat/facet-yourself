@@ -54,9 +54,6 @@
                             註冊時間
                         </th>
                         <th class="text-no-wrap">
-                            最後登入
-                        </th>
-                        <th class="text-no-wrap">
                             最後進站
                         </th>
                         <th />
@@ -90,9 +87,6 @@
                         </td>
                         <td class="text-no-wrap">
                             {{ formatAdminTime(item.createdAt) }}
-                        </td>
-                        <td class="text-no-wrap">
-                            {{ formatAdminTime(item.lastSignInAt) }}
                         </td>
                         <td class="text-no-wrap">
                             {{ formatAdminTime(item.lastActiveAt) }}
@@ -136,7 +130,7 @@
                     </tr>
                     <tr v-if="!loading && items.length === 0">
                         <td
-                            colspan="8"
+                            colspan="7"
                             class="text-center text-medium-emphasis pa-6"
                         >
                             {{ email ? '找不到這個 email 的會員' : '還沒有會員' }}
@@ -242,7 +236,7 @@ onMounted(load);
 }
 
 .email {
-    overflow-wrap: anywhere;
+    white-space: nowrap;
 }
 
 .uid {

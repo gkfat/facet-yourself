@@ -1,15 +1,17 @@
 import { BaseService } from './base.service';
-import { AdminStatsRepository } from '../repositories/adminStats.repository';
+import {
+    AdminStatsRepository, type AiReportRow,
+} from '../repositories/adminStats.repository';
 import { mapLimit } from '../utils/mapLimit';
+import { systemLabel } from '../utils/systemLabel';
 import { TtlCache } from '../utils/ttlCache';
-import { findAssessmentBySystem } from '../../shared/assessments';
 import { USD_TO_TWD_RATE } from '../../shared/constants/ai';
 import {
     MAPPING_SYSTEMS, STATE_SYSTEMS, 
 } from '../../shared/ontology/schema';
 import {
     adminAiReportsSchema, adminAnalysisRankSchema, adminDailyAiCostSchema, adminDailyDrawsSchema, adminDailyPointsSchema, adminMembersSummarySchema,
-    ADMIN_AI_REPORT_QUESTION_LIMIT, ADMIN_AI_REPORT_SCAN_LIMIT,
+    ADMIN_AI_REPORT_SCAN_LIMIT,
     type AdminAiReports, type AdminAnalysisRank, type AdminDailyAiCost, type AdminDailyDraws, type AdminDailyPoints, type AdminMembersSummary,
 } from '../../shared/schemas/api/adminDashboard.schema';
 import { POINT_TRANSACTION_REASONS } from '../../shared/schemas/firestore/points.schema';
@@ -23,23 +25,6 @@ const CACHE_TTL_MS = 60_000;
 
 /** Systems that describe a lasting trait; the daily state systems are not analyses. */
 const ANALYSIS_SYSTEMS = MAPPING_SYSTEMS.filter((system) => !(STATE_SYSTEMS as readonly string[]).includes(system));
-
-/** The Chinese names of the systems that are not self-assessments; an assessment is named by its own title. */
-const SYSTEM_NAMES: Record<string, string> = {
-    ZODIAC: '星座',
-    BLOOD: '血型',
-    MBTI: 'MBTI',
-    NUMEROLOGY: '生命靈數',
-    MAYA_KIN: 'Maya Kin',
-    BAZI: '八字',
-    ZIWEI: '紫微斗數',
-    HUMAN_DESIGN: '人類圖',
-};
-
-/** What the dashboard calls a system: never the raw id, which is for programs. */
-function systemLabel(system: string): string {
-    return SYSTEM_NAMES[system] ?? findAssessmentBySystem(system)?.title ?? system;
-}
 
 const sharedCache = new TtlCache<unknown>(CACHE_TTL_MS);
 
@@ -161,13 +146,13 @@ export class AdminDashboardService extends BaseService {
         }));
     }
 
-    /** Multi-dimension AI reports: outcomes per day, how many dimensions they used, and the questions asked. */
+    /** Multi-dimension AI reports: outcomes per day and how many dimensions they used. */
     async aiReports(days: number): Promise<AdminAiReports> {
         return adminAiReportsSchema.parse(await this.cache.get(`ai-reports:${days}`, async () => {
             const dates = this.dates(days);
-            // One more than the limit tells whether there were more
-            const read = await this.repository.listAiReports(this.dayRange(dates[0] as string).from, ADMIN_AI_REPORT_SCAN_LIMIT + 1);
-            const rows = read.slice(0, ADMIN_AI_REPORT_SCAN_LIMIT);
+            const {
+                rows, truncated,
+            } = await this.scanAiReports(dates);
             const perDay = new Map(dates.map((date) => [
                 date, {
                     completed: 0, failed: 0,
@@ -205,20 +190,21 @@ export class AdminDashboardService extends BaseService {
                         dimensions, count,
                     })),
                 maxDimensions: Math.max(0, ...byDimensions.keys()),
-                questions: rows
-                    .flatMap((row) => row.question === null ? [] : [
-                        {
-                            createdAt: row.createdAt,
-                            status: row.status,
-                            systems: row.systems.map(systemLabel),
-                            question: row.question,
-                        },
-                    ])
-                    .slice(0, ADMIN_AI_REPORT_QUESTION_LIMIT),
                 scanned: rows.length,
-                truncated: read.length > ADMIN_AI_REPORT_SCAN_LIMIT,
+                truncated,
             };
         }));
+    }
+
+    /** The AI reports made since the first of these dates, newest first, up to the scan limit. */
+    private async scanAiReports(dates: string[]): Promise<{ rows: AiReportRow[]; truncated: boolean }> {
+        // One more than the limit tells whether there were more
+        const read = await this.repository.listAiReports(this.dayRange(dates[0] as string).from, ADMIN_AI_REPORT_SCAN_LIMIT + 1);
+
+        return {
+            rows: read.slice(0, ADMIN_AI_REPORT_SCAN_LIMIT),
+            truncated: read.length > ADMIN_AI_REPORT_SCAN_LIMIT,
+        };
     }
 
     private dates(days: number): string[] {

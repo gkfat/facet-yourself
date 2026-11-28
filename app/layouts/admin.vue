@@ -27,6 +27,7 @@
         <v-navigation-drawer
             v-model="drawer"
             :temporary="!mdAndUp"
+            :width="200"
         >
             <v-list
                 nav
@@ -42,6 +43,19 @@
                     @click="closeOnMobile"
                 />
             </v-list>
+
+            <template #append>
+                <div class="pa-3">
+                    <v-btn
+                        to="/"
+                        block
+                        variant="tonal"
+                        prepend-icon="mdi-home-export-outline"
+                    >
+                        回到前台
+                    </v-btn>
+                </div>
+            </template>
         </v-navigation-drawer>
 
         <v-main>
@@ -67,6 +81,9 @@ const navItems: MenuItem[] = [
     },
     {
         to: '/admin/users', label: '使用者', icon: 'mdi-account-multiple-outline',
+    },
+    {
+        to: '/admin/ai-report-logs', label: '多維度報告紀錄', icon: 'mdi-text-box-search-outline',
     },
 ];
 
