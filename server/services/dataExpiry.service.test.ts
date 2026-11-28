@@ -4,12 +4,14 @@ import {
 import { FakeFirestore } from '../test-utils/fakeFirestore';
 import { DataExpiryService } from './dataExpiry.service';
 import { ExpiryRepository } from '../repositories/expiry.repository';
+import { REPORT_STALE_AFTER_MS } from '../../shared/constants/ai';
 
 const holder = vi.hoisted(() => ({ db: undefined as unknown }));
 
 vi.mock('../utils/firebaseAdmin', () => ({ getAdminFirestore: () => holder.db }));
 
 const NOW = Date.UTC(2026, 6, 1);
+const DAY_MS = 24 * 60 * 60 * 1000;
 const PAST = NOW - 1000;
 const FUTURE = NOW + 1000;
 
@@ -75,6 +77,7 @@ describe('DataExpiryService', () => {
             deletedReportSnapshots: 2,
             deletedAssessmentAttempts: 2,
             deletedAiReports: 1,
+            reapedAiReports: 0,
             clearedMbti: 1,
             failed: [],
         });
@@ -155,8 +158,86 @@ describe('DataExpiryService', () => {
             deletedReportSnapshots: 0,
             deletedAssessmentAttempts: 0,
             deletedAiReports: 0,
+            reapedAiReports: 0,
             clearedMbti: 0,
         });
+    });
+
+    it('fails and refunds an AI report whose worker vanished before deleting it, even when it has expired', async () => {
+        const report = (createdAt: number, expiresAt: number) => ({
+            sources: [
+                {
+                    system: 'BLOOD', snapshotId: 's1', position: 'A 型',
+                },
+            ],
+            question: null,
+            status: 'GENERATING',
+            failureReason: null,
+            events: [],
+            blocks: [],
+            cost: 2,
+            modelName: null,
+            promptVersion: null,
+            createdAt,
+            expiresAt,
+        });
+
+        await db.doc('users/u3/pointBatches/p1').set({
+            source: 'PURCHASE', sourceRef: null, granted: 10, remaining: 6, expiresAt: null, createdAt: 0,
+        });
+
+        for (const id of ['lost', 'stuck']) {
+            await db.doc(`users/u3/pointTransactions/ai_report_${id}`).set({
+                type: 'DEDUCT',
+                amount: 2,
+                reason: 'SINGLE_AI_ANALYSIS',
+                batchAllocations: [
+                    {
+                        batchId: 'p1', amount: 2,
+                    },
+                ],
+                reference: id,
+                createdAt: 0,
+            });
+        }
+
+        // Lost long ago and expired; lost today; still being made
+        await db.doc('users/u3/aiReports/lost').set(report(PAST - 100 * DAY_MS, PAST));
+        await db.doc('users/u3/aiReports/stuck').set(report(NOW - REPORT_STALE_AFTER_MS, FUTURE));
+        await db.doc('users/u3/aiReports/fresh').set(report(NOW - 1000, FUTURE));
+
+        const result = await service.run();
+
+        expect(result).toMatchObject({
+            reapedAiReports: 2, deletedAiReports: 2, failed: [],
+        });
+        expect(db.paths()).not.toContain('users/u3/aiReports/lost');
+        expect((await db.doc('users/u3/aiReports/stuck').get()).data()).toMatchObject({
+            status: 'FAILED', failureReason: 'STALE',
+        });
+        expect((await db.doc('users/u3/aiReports/fresh').get()).data()?.status).toBe('GENERATING');
+        expect(db.paths()).toEqual(expect.arrayContaining(['users/u3/pointTransactions/refund_ai_report_lost', 'users/u3/pointTransactions/refund_ai_report_stuck']));
+        expect((await db.doc('users/u3/pointBatches/p1').get()).data()?.remaining).toBe(10);
+    });
+
+    it('keeps an expired AI report still being made when it could not be refunded, for the next run', async () => {
+        await db.doc('users/u1/aiReports/charged').set({
+            status: 'GENERATING', expiresAt: PAST,
+        });
+
+        const result = await new DataExpiryService({
+            aiReports: {
+                reapStale: async () => {
+                    throw new Error('index missing');
+                },
+            },
+            clock: () => NOW,
+        }).run();
+
+        expect(result.failed).toEqual(['aiReportsStale']);
+        expect(result.deletedAiReports).toBe(1);
+        expect(db.paths()).toContain('users/u1/aiReports/charged');
+        expect(db.paths()).not.toContain('users/u1/aiReports/old');
     });
 
     it('keeps going and reports the step when one step fails', async () => {

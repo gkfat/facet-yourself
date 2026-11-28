@@ -10,6 +10,8 @@ export const dataExpiryResultSchema = z.object({
     deletedReportSnapshots: z.number().int().nonnegative(),
     deletedAssessmentAttempts: z.number().int().nonnegative(),
     deletedAiReports: z.number().int().nonnegative(),
+    /** AI reports whose worker vanished, failed and refunded */
+    reapedAiReports: z.number().int().nonnegative(),
     clearedMbti: z.number().int().nonnegative(),
     /** Steps that hit an error; they are retried by the next run (counts only, never content). */
     failed: z.array(z.string()),

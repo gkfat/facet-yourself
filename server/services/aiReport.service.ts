@@ -308,6 +308,11 @@ export class AiReportService extends BaseService {
                 reference: jobId,
             });
 
+            // The charge of this key is on record but its report is gone (deleted or expired): a new report would never be paid for
+            if (plan.alreadyDone) {
+                throw new ConflictError('This Idempotency-Key was already used for a report', undefined, 'IDEMPOTENCY_KEY_REUSED');
+            }
+
             plan.apply();
             tx.set(ref, {
                 sources,
@@ -433,6 +438,33 @@ export class AiReportService extends BaseService {
         this.logInfo('ai report deleted', {
             action: 'delete', userId: uid, data: { id },
         });
+    }
+
+    /**
+     * For the daily job: fail and refund every member's report whose worker vanished, so the points come back (and the
+     * report is not left to expire still charged) even when the member never opens their reports again. One that cannot
+     * be failed is logged and left for the next run; it never stops the others. Returns how many were failed.
+     */
+    async reapStale(limit: number): Promise<number> {
+        const rows = await this.repository.generatingAiReports(limit);
+        let reaped = 0;
+
+        for (const {
+            uid, id, data, 
+        } of rows) {
+            try {
+                if (!this.isStale(aiReportDocSchema.parse(data))) continue;
+
+                await this.fail(uid, id, 'STALE', [], STALE_ENDING);
+                reaped += 1;
+            } catch (error) {
+                this.logError('stale ai report could not be failed', {
+                    action: 'reap', userId: uid, data: { id }, error,
+                });
+            }
+        }
+
+        return reaped;
     }
 
     private isStale(doc: AiReportDoc): boolean {

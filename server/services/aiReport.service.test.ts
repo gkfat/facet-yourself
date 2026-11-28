@@ -429,6 +429,19 @@ describe('AiReportService', () => {
         expect(ai.calls).toHaveLength(1);
     });
 
+    it('refuses a key whose report was deleted, instead of making a report that was never paid for', async () => {
+        await service.create('u1', ['BLOOD'], 'key-aaaaaaaa');
+        await settle();
+        await service.delete('u1', 'key-aaaaaaaa');
+
+        await expect(service.create('u1', ['BLOOD'], 'key-aaaaaaaa')).rejects.toMatchObject({ code: 'IDEMPOTENCY_KEY_REUSED' });
+        await settle();
+
+        expect((await db.doc('users/u1/aiReports/key-aaaaaaaa').get()).exists).toBe(false);
+        expect(await points()).toBe(9);
+        expect(ai.calls).toHaveLength(1);
+    });
+
     it('refuses no system, a system twice and a system that is not offered, before anything is made or charged', async () => {
         await expect(service.create('u1', [], 'key-aaaaaaaa')).rejects.toBeInstanceOf(ValidationError);
         await expect(service.create('u1', ['ZODIAC', 'ZODIAC'], 'key-aaaaaaaa')).rejects.toBeInstanceOf(ValidationError);

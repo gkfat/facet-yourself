@@ -1,4 +1,5 @@
 import { BaseService } from './base.service';
+import { AiReportService } from './aiReport.service';
 import { ExpiryRepository } from '../repositories/expiry.repository';
 import type { DataExpiryResult } from '../../shared/schemas/api/cron.schema';
 import { errorMessage } from '../../shared/types/errors';
@@ -9,8 +10,12 @@ const MAX_BATCHES_PER_STEP = 25;
 
 type DataExpiryServiceOptions = {
     repository?: ExpiryRepository;
+    aiReports?: Pick<AiReportService, 'reapStale'>;
     clock?: () => number;
 };
+
+/** An AI report still being made holds a charge: it is failed and refunded first (by the stale step), never deleted as it is. */
+const STILL_CHARGED_AI_REPORT = 'GENERATING';
 
 /** Collection groups whose documents carry an `expiresAt` and are deleted when it passes. */
 const EXPIRING_GROUPS = [
@@ -47,12 +52,14 @@ export class DataExpiryService extends BaseService {
     protected serviceName = 'data-expiry';
 
     private readonly repository: ExpiryRepository;
+    private readonly aiReports: Pick<AiReportService, 'reapStale'>;
     private readonly clock: () => number;
 
     constructor(options: DataExpiryServiceOptions = {}) {
         super();
         this.repository = options.repository ?? new ExpiryRepository();
         this.clock = options.clock ?? Date.now;
+        this.aiReports = options.aiReports ?? new AiReportService({ clock: this.clock });
     }
 
     /**
@@ -72,15 +79,21 @@ export class DataExpiryService extends BaseService {
             deletedReportSnapshots: 0,
             deletedAssessmentAttempts: 0,
             deletedAiReports: 0,
+            reapedAiReports: 0,
             clearedMbti: 0,
             failed: [],
         };
+
+        // Before the deletions: a report whose worker vanished is failed and refunded, never deleted still charged
+        await this.step('aiReportsStale', result, async () => {
+            result.reapedAiReports = await this.aiReports.reapStale(BATCH_SIZE);
+        });
 
         for (const {
             group, key, 
         } of EXPIRING_GROUPS) {
             await this.step(group, result, async () => {
-                result[key] = await this.deleteExpired(group, now);
+                result[key] = await this.deleteExpired(group, now, group === 'aiReports' ? STILL_CHARGED_AI_REPORT : null);
             });
         }
 
@@ -109,7 +122,8 @@ export class DataExpiryService extends BaseService {
         }
     }
 
-    private async deleteExpired(group: string, now: number): Promise<number> {
+    /** Delete the expired documents of a group, keeping those whose `status` is `keepStatus` (left for the next run). */
+    private async deleteExpired(group: string, now: number, keepStatus: string | null): Promise<number> {
         let deleted = 0;
 
         for (let i = 0; i < MAX_BATCHES_PER_STEP; i += 1) {
@@ -117,12 +131,17 @@ export class DataExpiryService extends BaseService {
 
             if (snap.empty) break;
 
+            const expired = snap.docs.filter((doc) => keepStatus === null || doc.data().status !== keepStatus);
+
+            // Only kept documents are left: fetching again would find the same ones
+            if (expired.length === 0) break;
+
             const batch = this.repository.batch();
 
-            for (const doc of snap.docs) batch.delete(doc.ref);
+            for (const doc of expired) batch.delete(doc.ref);
 
             await batch.commit();
-            deleted += snap.size;
+            deleted += expired.length;
 
             if (snap.size < BATCH_SIZE) break;
         }

@@ -29,7 +29,10 @@ const EXPIRY_QUERY_GROUPS = [
     'assessmentAttempts',
     'aiReports',
 ];
-/** Fields the admin dashboard queries across all members: the daily draws by `drawnAt`, the AI reports by `createdAt`. */
+/**
+ * Fields queried across all members: the admin dashboard reads the daily draws by `drawnAt` and the AI reports by
+ * `createdAt`; the daily data-expiry job finds the AI reports still being made by `status`.
+ */
 const DASHBOARD_FIELD_INDEXES = [
     {
         group: 'tarotDraws', field: 'drawnAt',
@@ -42,6 +45,9 @@ const DASHBOARD_FIELD_INDEXES = [
     },
     {
         group: 'aiReports', field: 'createdAt',
+    },
+    {
+        group: 'aiReports', field: 'status',
     },
 ];
 
